@@ -1,45 +1,70 @@
-# Integrity Baseline Auditor v2
+# Access Policy Audit v2
 
-**Verify that a deployed directory still matches a trusted release.** This offline Python CLI records SHA-256 hashes and POSIX mode bits, reports drift as JSON, and can authenticate the baseline using HMAC-SHA-256. It does not modify the files it audits.
+**Find risky access changes and trace them back to the roles that granted them.** Access Policy Audit is an offline Python CLI that compares two role-based access snapshots. It produces a machine-readable audit and a shareable HTML report without connecting to a cloud provider or changing permissions.
 
-| Capability | What it checks |
-|---|---|
-| File integrity | Added, missing, content-changed and permission-changed files |
-| Baseline authentication | A missing or incorrect key, a modified manifest, or an unsigned downgrade in keyed mode causes an error |
-| Release gate | `--fail-on` selects which drift categories block CI, without hiding other findings |
-| Safer traversal | Descriptor-relative reads reject symlinks and special files; a detected file change during scanning is an error |
+## What it does
 
-## Run the demo
+| Feature | What you get |
+| --- | --- |
+| Role inheritance | Effective permissions across multi-level role graphs, with cycle detection |
+| Grant explanations | One shortest path from each granting assigned role to a role that declares the permission |
+| Baseline comparison | Grants and revocations by subject, plus new, resolved, and persisting findings |
+| Release gate | A nonzero exit code for findings at or above a chosen severity, optionally limited to new findings |
+| Offline reporting | Deterministic JSON and a self-contained HTML report |
 
-Use Linux and Python 3.10+. No third-party packages are required. From the repository root:
+## Quick start
 
-```sh
-cd integrity-baseline-auditor
-work=$(mktemp -d)
-mkdir "$work/release"
-printf 'mode=demo\n' > "$work/release/settings.conf"
-python3 -c 'import secrets,sys; sys.stdout.buffer.write(secrets.token_bytes(32))' > "$work/demo.key"
-python3 audit.py snapshot "$work/release" "$work/baseline.json" --key-file "$work/demo.key"
-python3 audit.py verify "$work/release" "$work/baseline.json" --key-file "$work/demo.key"
-printf 'mode=changed\n' > "$work/release/settings.conf"
-python3 audit.py verify "$work/release" "$work/baseline.json" --key-file "$work/demo.key" --fail-on content
-```
-
-The first verification reports `clean` and exits **0**. The last reports `drift`, increments `summary.content`, and exits **1**. A malformed baseline, missing or incorrect key, or incomplete scan exits **2**. With no `--fail-on` flags, any drift fails verification. Repeat the flag to select several categories. Always check the JSON `status` to distinguish clean from reported-but-allowed drift.
-
-## Trust model
-
-Keep the 32-byte binary key and the baseline outside the audited directory. Never commit a key. In CI, give the verification job a protected key file. A key holder can both verify and forge a baseline, so this is **shared-key authentication, not a digital signature**. It does not provide freshness or prevent replay of an older valid baseline. Generate a baseline only from a trusted, quiescent release. Existing v1 manifests remain readable without a key; generate a fresh v2 baseline to adopt authenticated mode.
-
-The tool is not an atomic filesystem snapshot. It does not inventory ownership, directory permissions, hard-link topology or extended attributes. It does not follow intentionally deployed symlinks.
-
-## Tests
+From the repository root, enter the project folder and run the commands below with **Python 3.10+**. No third-party packages are required.
 
 ```sh
-cd integrity-baseline-auditor
-python3 -B -m unittest -v
+cd access-policy-audit-v2
+python audit.py examples/current.json --baseline examples/baseline.json
+python audit.py examples/current.json --baseline examples/baseline.json --format html > audit-report.html
+python -m unittest -v
 ```
 
-The CLI tests cover clean runs, all four drift categories, unsafe paths, symlinks, no-overwrite behavior, authenticated round trips, tampering, wrong and missing keys, rejecting unsigned manifests in authenticated mode, and drift policy behavior.
+Open the generated `audit-report.html` in a browser, or download and open the included [demo report](access-policy-audit-v2/examples/demo-report.html). The synthetic example flags a broad wildcard grant, an unexpected publish permission, and a missing required permission. It also shows what changed for each affected subject.
 
-Original AI-assisted portfolio project. The demo uses synthetic files and a disposable key.
+## Use as a release check
+
+```sh
+python audit.py examples/current.json --baseline examples/baseline.json --fail-on-regressions --min-severity high
+```
+
+The demo exits **1** because the baseline comparison detects a newly introduced high-severity finding. Use `--fail-on-findings` instead to check all current findings. The severity threshold affects the exit code, not which findings appear in the report.
+
+| Exit code | Meaning |
+| --- | --- |
+| `0` | Valid report. The selected gate passed, or no gate was requested. |
+| `1` | Valid report. The selected gate found a blocking issue. |
+| `2` | Invalid input or CLI options. Check stderr. |
+
+## How it works
+
+Each snapshot defines `roles` with direct permissions and parent roles, and `subjects` with assigned roles, allowed permissions, and required permissions. See the [baseline](access-policy-audit-v2/examples/baseline.json) and [current snapshot](access-policy-audit-v2/examples/current.json) for complete examples.
+
+1. A topological traversal propagates grants and detects inheritance cycles.
+2. A cached breadth-first search reconstructs shortest grant paths. Sorted traversal keeps tie-breaking and output deterministic.
+3. Findings are matched by **subject, finding type, and permission**. A finding can be new even if the grant already existed, such as when a change to the allowlist makes it noncompliant.
+
+This is an additive role model, not a simulator for provider-specific deny rules, resource scopes, conditional access, or wildcard precedence. It flags wildcards such as `secrets:*` without expanding them. Review reports before sharing: real snapshots may expose subject and role names.
+
+## Repository layout
+
+```text
+LICENSE                         MIT License
+README.md                       Project overview and usage
+access-policy-audit-v2/
+  audit.py                      CLI, validation, analysis, reports
+  tests.py                      CLI integration tests
+  examples/
+    baseline.json               Synthetic baseline
+    current.json                Synthetic snapshot to audit
+    demo-report.html            Pre-generated HTML report
+```
+
+Original AI-assisted portfolio project. All included examples use synthetic data.
+
+## License
+
+Released under the **MIT License**. See [LICENSE](LICENSE).
